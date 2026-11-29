@@ -132,11 +132,12 @@ async function loadActiveBouts(matchmakingId: string): Promise<any[]> {
   return data ?? [];
 }
 
-async function cleanupStaleAdminLiveRows(matchmakingId: string) {
+async function cleanupStaleAdminLiveRows(matchmakingId: string, controleRunId: string) {
   const { error } = await supabase
     .from("controle_fighter_actueel")
     .delete()
-    .eq("matchmaking_id", matchmakingId);
+    .eq("matchmaking_id", matchmakingId)
+    .eq("controle_run_id", controleRunId);
   if (error && String((error as any)?.code ?? "") !== "42P01") throw error;
 }
 
@@ -279,7 +280,7 @@ export async function POST(req: Request) {
       current_step: `Volledige admin FightPassport-scrape: ${vaNummers.length} vechters (3 x 8 workers)...`,
     });
 
-    await cleanupStaleAdminLiveRows(matchmakingId);
+    await cleanupStaleAdminLiveRows(matchmakingId, controleRunId);
 
     const full = await runAdminFullScrape({
       matchmakingId,
