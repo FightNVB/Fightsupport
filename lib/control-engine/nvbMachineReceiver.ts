@@ -22,14 +22,64 @@ export async function receiveControl(req:Request,action:ControlAction,start:(req
   if(accountError)throw accountError;if(!account)return response(403,'Geen actief account.');
   const {data:grants,error:roleError}=await platform.from('account_roles').select('roles(key)').eq('account_id',account.id).eq('active',true).is('revoked_at',null);
   if(roleError)throw roleError;const roles=(grants||[]).map((g:any)=>g.roles?.key);
-  const {data:mm,error:mmError}=await db.from('matchmakings').select('id,matchmaker_id,submitted_to_admin_at,huidige_eigenaar_type').eq('id',command.matchmaking_id).maybeSingle();
+  const {data:mm,error:mmError}=await db.from('matchmakings').select('id,matchmaker_id,maker_user_id,event_id,platform_calendar_event_id,is_actief,is_archived').eq('id',command.matchmaking_id).maybeSingle();
   if(mmError)throw mmError;
-  // NVB Controle may rerun the Admin scraper on any existing matchmaking, including
-  // after it has moved to the weighstation. Ownership/status is not an admin gate.
-  // Matchmaker refresh retains its separate owner check.
-  const allowed=mm!==null&&(action==='admin'
-   ? roles.some(r=>['controle','nvb_admin','superadmin'].includes(r))
-   : roles.includes('matchmaker')&&mm.matchmaker_id===command.actor_id);
+  const head=roles.some(r=>['hoofdofficial','head_official'].includes(r));
+  const coordinator=roles.includes('official_coordinator');
+  const control=roles.some(r=>['controle','nvb_admin','superadmin'].includes(r));
+  let ownUpload=false, assigned=false;
+  if(mm?.is_actief&&!mm.is_archived&&(head||coordinator)){
+   if(action==='admin'&&!mm.event_id&&!mm.platform_calendar_event_id&&mm.maker_user_id){
+    const {data:identity,error:identityError}=await db.auth.admin.getUserById(command.actor_id);
+    if(identityError)throw identityError;
+    const email=identity.user?.email;
+    if(email){
+     const {data:profiles,error:profileError}=await db.from('user_profiles').select('id,email').ilike('email',email).limit(2);
+     if(profileError)throw profileError;
+     const profile=profiles?.length===1?profiles[0]:null;
+     if(profile?.email?.toLowerCase()===email.toLowerCase()&&profile?.id===mm.maker_user_id){
+      const {data:uploads,error:uploadError}=await db.from('matchmaking_uploads').select('id').eq('matchmaking_id',mm.id).eq('uploaded_by',profile.id).limit(1);
+      if(uploadError)throw uploadError;
+      ownUpload=Boolean(uploads?.length);
+     }
+    }
+   }
+   if(action==='official-final'){
+    const calendarIds=new Set<string>();
+    if(mm.platform_calendar_event_id)calendarIds.add(mm.platform_calendar_event_id);
+    let valid=true;
+    if(mm.event_id){
+     const {data:legacy,error:legacyError}=await db.from('events').select('calendar_event_id').eq('id',mm.event_id).maybeSingle();
+     if(legacyError)throw legacyError;
+     if(!legacy)valid=false;
+     if(legacy?.calendar_event_id)calendarIds.add(legacy.calendar_event_id);
+    }
+    if(valid&&calendarIds.size){
+     const {data:calendar,error:calendarError}=await platform.from('calendar_events').select('id,event_id').in('id',[...calendarIds]);
+     if(calendarError)throw calendarError;
+     const eventIds=new Set((calendar||[]).map(row=>row.event_id));
+     const eventId=[...eventIds][0];
+     if(calendar?.length===calendarIds.size&&eventIds.size===1&&eventId){
+      if(head){
+       const {data:links,error:linkError}=await platform.from('event_professional_links').select('id').eq('event_id',eventId).eq('professional_user_id',command.actor_id).eq('role','head_official').in('status',['planned','confirmed','present']).limit(1);
+       if(linkError)throw linkError;
+       assigned=Boolean(links?.length);
+      }
+      if(!assigned&&coordinator){
+       const {data:records,error:recordError}=await platform.from('official_coordinators').select('id').eq('auth_user_id',command.actor_id).eq('active',true);
+       if(recordError)throw recordError;
+       if(records?.length){
+        const {data:links,error:linkError}=await platform.from('event_admin_links').select('event_id').eq('event_id',eventId).in('official_coordinator_id',records.map(row=>row.id)).limit(1);
+        if(linkError)throw linkError;
+        assigned=Boolean(links?.length);
+       }
+      }
+     }
+    }
+   }
+  }
+  const owner=roles.includes('matchmaker')&&mm?.matchmaker_id===command.actor_id;
+  const allowed=Boolean(mm&&(action==='admin'?control||ownUpload:action==='official-final'?control||owner||assigned:owner));
   if(!allowed)return response(403,'Geen bevoegdheid voor deze matchmaking en actie.');
   const ledger=platform.from('control_machine_requests');
   const {error:claimError}=await ledger.insert({id:command.request_id,action,matchmaking_id:command.matchmaking_id,actor_id:command.actor_id,status:'running'});

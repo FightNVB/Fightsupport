@@ -424,6 +424,13 @@ export async function POST(req: Request) {
       role,
     });
 
+    const {data:event,error:eventError}=await supabase.from("matchmakings")
+      .select("datum").eq("id",matchmaking_id).maybeSingle();
+    if(eventError)throw eventError;
+    const today=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Amsterdam"}).format(new Date());
+    if(event?.datum!==today){
+      return NextResponse.json({error:"De official-eindcontrole kan alleen op de wedstrijddag worden gestart."},{status:409});
+    }
     const latestRun = await loadLatestRun(matchmaking_id);
 
     if (!latestRun?.id) {
