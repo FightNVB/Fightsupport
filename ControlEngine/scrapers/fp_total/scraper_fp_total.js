@@ -1059,6 +1059,15 @@ async function readDetailsModal(page) {
 
     return {
       email,
+      identity: {
+        va: byClass("input.dnkeyaccounts"),
+        voornaam: byClass("input.dvfirstname"),
+        voorletters: byClass("input.dvinitials"),
+        tussenvoegsel: byClass("input.dvprefix"),
+        achternaam: byClass("input.dvfamilyname"),
+        geboorteland: byClass("input.dvgeboorteland"),
+        nationaliteit: byClass("select.dvnationaliteitoms"),
+      },
       nulmeting: nul,
       raw_text: text.slice(0, 30000),
       field_dump: inputs.slice(0, 250).map((el) => ({
@@ -1919,7 +1928,17 @@ async function saveFighter(all) {
   const effectiveStartverbod = actualSyncIsRecent
     ? existingStatus.heeft_startverbod_actuele_sync === true
     : totalStartverbod;
+  const identity = d.identity || {};
+  const identityVerified = String(identity.va || "") === String(all.va) && !!identity.achternaam;
   const payload = {
+    ...(identityVerified ? {
+      achternaam: identity.achternaam,
+      ...(identity.voornaam ? { voornaam: identity.voornaam } : {}),
+      ...(identity.voorletters ? { voorletters: identity.voorletters } : {}),
+      tussenvoegsel: identity.tussenvoegsel || null,
+      ...(identity.geboorteland ? { geboorteland: identity.geboorteland } : {}),
+      ...(identity.nationaliteit ? { nationaliteit: identity.nationaliteit } : {}),
+    } : {}),
     va_nummer: String(all.va), naam: all.summary.naam,
     geboortedatum: parseNlDate(dob), geslacht: gender, email: d.email,
     fit_to_fight: !!all.summary.fit_to_fight,
