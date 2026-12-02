@@ -142,7 +142,7 @@ export async function carryReviewDecisions(args: CarryReviewArgs): Promise<numbe
 
   let carried = 0;
   for (const row of currentRows ?? []) {
-    const key = findingKey(row);
+    const key = findingKey(row, contexts, matchmakingId, pairingIdentity);
     if (!key) continue;
     const decision = decisions.get(key);
     if (!decision) continue;
