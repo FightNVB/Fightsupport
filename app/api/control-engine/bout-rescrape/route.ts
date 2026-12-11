@@ -1,3 +1,4 @@
+import { authorizeFightPassportRefresh } from "@/lib/authorizeFightPassportRefresh";
 // app/api/control-engine/bout-rescrape/route.ts
 import { NextResponse } from "next/server";
 import { spawn } from "child_process";
@@ -332,6 +333,18 @@ export async function POST(req: Request) {
     const matchmaking_id = String(body?.matchmaking_id ?? "").trim();
     if (!matchmaking_id) {
       return NextResponse.json({ error: "matchmaking_id is verplicht" }, { status: 400 });
+    }
+
+    if(body?.mode==="source-only"){
+      if(!await authorizeFightPassportRefresh(req))return NextResponse.json({error:"Geen toegang."},{status:403});
+      const runId=String(body.controle_run_id??"");
+      const {data:run,error}=await supabase.from("controle_runs").select("id").eq("id",runId).eq("matchmaking_id",matchmaking_id).eq("status","running").not("nvb_request_id","is",null).maybeSingle();
+      if(error)throw error;
+      if(!run)return NextResponse.json({error:"Geen actieve controle."},{status:409});
+      const vas: string[]=Array.isArray(body.va_numbers)?[...new Set<string>(body.va_numbers.map(toVaStrict).filter((v: string|null):v is string=>!!v))]:[];
+      if(!vas.length)return NextResponse.json({error:"Geen VA-nummers."},{status:400});
+      await runTotalForVaList(vas);
+      return NextResponse.json({ok:true,mode:"source-only"});
     }
 
     const partij_nr = asPartijNr(body?.partij_nr);
