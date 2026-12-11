@@ -1,3 +1,4 @@
+import { authorizeFightPassportRefresh } from "@/lib/authorizeFightPassportRefresh";
 // app/api/control-engine/matchmaker/full/start/route.ts
 // Volledige Matchmaker-controle voor Upload en Eindcontrole. Eigen scraper + eigen Matchmaker libs.
 
@@ -245,6 +246,18 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "matchmaking_id ontbreekt." }, { status: 400 });
     }
 
+    if(body?.mode==="source-only"){
+      if(!await authorizeFightPassportRefresh(req))return NextResponse.json({error:"Geen toegang."},{status:403});
+      const sourceRun=String(body.controle_run_id??"");
+      const {data:run,error}=await supabase.from("controle_runs").select("id").eq("id",sourceRun).eq("matchmaking_id",matchmakingId).eq("run_type",RUN_TYPE).eq("status","running").not("nvb_request_id","is",null).maybeSingle();
+      if(error)throw error;
+      if(!run)return NextResponse.json({error:"Geen actieve controle."},{status:409});
+      const bouts=await loadBouts(matchmakingId);
+      const vas=[...new Set(bouts.flatMap(b=>[pickVA(b,"rood"),pickVA(b,"blauw")]).filter((v):v is string=>!!v))];
+      if(!vas.length)return NextResponse.json({error:"Geen VA-nummers."},{status:400});
+      await runFullScrape(matchmakingId,sourceRun,vas,{staggerMs:450,tabAttempts:5,softWaitMs:200,betweenAttemptsMs:350,scrapeTimeoutMs:120000});
+      return NextResponse.json({ok:true,mode:"source-only"});
+    }
     const { userId, role } = await controlActor(req,"matchmaker");
     if (!roleAllowed(role)) {
       return NextResponse.json({ error: "Geen toegang tot Matchmaker-controle." }, { status: 403 });
