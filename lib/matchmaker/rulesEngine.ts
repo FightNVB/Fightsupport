@@ -224,6 +224,7 @@ function isKickboksMuayThai(ctx: any): boolean {
   const s = `${d} ${sd}`;
 
   return (
+    /\bKB\b/.test(s) ||
     s.includes("KICK") ||
     s.includes("K1") ||
     s.includes("MUAY") ||
