@@ -1,3 +1,4 @@
+import { authorizeFightPassportRefresh } from "@/lib/authorizeFightPassportRefresh";
 import {controlActor} from "@/lib/control-engine/nvbMachineActor";
 import { runFightPassportNodeScript } from "@/lib/control-engine/runFightPassportNodeScript";
 // app/api/control-engine/admin/start/route.ts
@@ -211,6 +212,19 @@ export async function POST(req: Request) {
     matchmakingId = String(body?.matchmaking_id ?? "").trim() || null;
     if (!matchmakingId) return NextResponse.json({ error: "matchmaking_id ontbreekt." }, { status: 400 });
 
+    if(body?.mode==="source-only"){
+      if(!await authorizeFightPassportRefresh(req))return NextResponse.json({error:"Geen toegang."},{status:403});
+      const runId=String(body.controle_run_id??"");
+      const {data:run,error}=await supabase.from("controle_runs").select("id").eq("id",runId).eq("matchmaking_id",matchmakingId).eq("run_type",RUN_TYPE).eq("status","running").not("nvb_request_id","is",null).maybeSingle();
+      if(error)throw error;
+      if(!run)return NextResponse.json({error:"Geen actieve controle."},{status:409});
+      const bouts=await loadActiveBouts(matchmakingId);
+      const vaNummers=[...new Set(bouts.flatMap(b=>[pickVA(b,"rood"),pickVA(b,"blauw")]).filter((v):v is string=>!!v))];
+      if(!vaNummers.length)return NextResponse.json({error:"Geen VA-nummers."},{status:400});
+      await cleanupStaleAdminLiveRows(matchmakingId,runId);
+      await runAdminFullScrape({matchmakingId,controleRunId:runId,vaNummers,staggerMs:450,tabAttempts:5,softWaitMs:200,betweenAttemptsMs:350,scrapeTimeoutMs:120000});
+      return NextResponse.json({ok:true,mode:"source-only",va_count:vaNummers.length});
+    }
     const { userId, role } = await controlActor(req,"admin");
     if (!isRoleAllowedForRoute(role)) {
       return NextResponse.json({ error: "Geen toegang tot admin start route." }, { status: 403 });
