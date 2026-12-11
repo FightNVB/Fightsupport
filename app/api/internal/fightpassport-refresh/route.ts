@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
-import crypto from "crypto";
+import { authorizeFightPassportRefresh } from "@/lib/authorizeFightPassportRefresh";
 import { spawn } from "child_process";
 import { supabaseAdmin } from "@/app/api/_utils/authz";
 
@@ -13,22 +13,6 @@ const QUEUE_TABLE = "fightpassport_refresh_queue";
 function normalizeVa(value: unknown) {
   const digits = String(value ?? "").replace(/\D/g, "");
   return /^\d{3,6}$/.test(digits) ? digits : null;
-}
-
-async function authorize(req: Request) {
-  const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
-  if (!token) return null;
-  const hash = crypto.createHash("sha256").update(token).digest("hex");
-  const { data, error } = await supabaseAdmin.schema("nvb_platform").from("service_api_tokens")
-    .select("id,permissions").eq("token_hash", hash).eq("active", true).maybeSingle();
-  if (error) throw new Error("Service-token kon niet worden gecontroleerd.");
-  if (!data || !Array.isArray(data.permissions)) return null;
-  // Bestaande writer-token blijft bruikbaar tijdens de overgang; nieuwe tokens kunnen
-  // beperkt worden tot alleen refresh.
-  if (!data.permissions.includes("fightpassport:refresh") && !data.permissions.includes("fightpassport:writer")) return null;
-  await supabaseAdmin.schema("nvb_platform").from("service_api_tokens")
-    .update({ last_used_at: new Date().toISOString() }).eq("id", data.id);
-  return data;
 }
 
 function workerPath() {
@@ -65,7 +49,7 @@ function startWorker(req: Request, role: "admin" | "matchmaker" | "nvb_control_s
 
 export async function POST(req: Request) {
   try {
-    if (!await authorize(req)) return NextResponse.json({ ok: false, error: "Geen toegang." }, { status: 403 });
+    if (!await authorizeFightPassportRefresh(req)) return NextResponse.json({ ok: false, error: "Geen toegang." }, { status: 403 });
     const body = await req.json().catch(() => ({}));
     const va = normalizeVa(body?.va);
     const sourceOnly=body?.mode==="source-only";

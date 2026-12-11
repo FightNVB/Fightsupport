@@ -1,8 +1,6 @@
 // app/api/officials/eindcontrole/start/route.ts
 import { NextResponse } from "next/server";
-import { spawn } from "child_process";
-import fs from "fs";
-import path from "path";
+import { launchOfficialsQueueWorker } from "@/lib/launchOfficialsQueueWorker";
 import { createClient } from "@supabase/supabase-js";
 import {
   buildControleBoutContext,
@@ -57,23 +55,6 @@ function isRoleAllowed(role: string | null | undefined) {
   return ["official", "hoofdofficial", "admin", "superadmin"].includes(
     String(role ?? "").toLowerCase(),
   );
-}
-
-function resolveQueueWorkerPath() {
-  const root = process.cwd();
-  const candidates = [
-    path.join(root, "ControlEngine", "scrapers", "fp_bundle_officials", "scraper_fp_officials_queue.js"),
-    path.join(root, "ControlEngine", "ControlEngine", "scrapers", "fp_bundle_officials", "scraper_fp_officials_queue.js"),
-    path.join(root, "control-engine", "scrapers", "fp_bundle_officials", "scraper_fp_officials_queue.js"),
-    path.join(root, "control-engine", "control-engine", "scrapers", "fp_bundle_officials", "scraper_fp_officials_queue.js"),
-    path.join(root, "scrapers", "fp_bundle_officials", "scraper_fp_officials_queue.js"),
-  ];
-
-  const found = candidates.find((candidate) => fs.existsSync(candidate));
-  if (!found) {
-    throw new Error(`fp_officials queue-worker niet gevonden:\n- ${candidates.join("\n- ")}`);
-  }
-  return found;
 }
 
 async function updateRun(
@@ -198,24 +179,6 @@ async function enqueueFinalCheck(
 
   const { error } = await supabase.from(QUEUE_TABLE).insert(rows);
   if (error) throw error;
-}
-
-function launchQueueWorker() {
-  const scriptPath = resolveQueueWorkerPath();
-  const child = spawn(process.execPath, [scriptPath], {
-    cwd: path.dirname(scriptPath),
-    detached: true,
-    stdio: "ignore",
-    windowsHide: true,
-    env: {
-      ...process.env,
-      FP_SESSION_MODE: "master",
-      FP_MATCHMAKER_ID: "",
-      FP_OFFICIALS_WORKERS: process.env.FP_OFFICIALS_WORKERS ?? process.env.WORKERS ?? "8",
-      WORKERS: process.env.FP_OFFICIALS_WORKERS ?? process.env.WORKERS ?? "8",
-    },
-  });
-  child.unref();
 }
 
 async function waitForOwnQueue(args: {
@@ -419,7 +382,7 @@ export async function POST(req: Request) {
       current_step: `${vaNumbers.length} vechters in de FightPassport eindcontrole-queue gezet...`,
     });
 
-    launchQueueWorker();
+    await launchOfficialsQueueWorker();
 
     // Zelf-gehoste Next/PM2: de queue + build/enrich/rules mogen na de 202-response
     // doorlopen. De GET hieronder levert de voortgang voor de knop/pagina.
