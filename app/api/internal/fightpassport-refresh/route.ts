@@ -42,7 +42,7 @@ function workerPath() {
   return file;
 }
 
-function startWorker(req: Request, role: "admin" | "matchmaker") {
+function startWorker(req: Request, role: "admin" | "matchmaker" | "nvb_control_source") {
   const file = workerPath();
   const proc = spawn(process.execPath, [file], {
     stdio: ["ignore", "pipe", "pipe"], shell: false, cwd: path.dirname(file), windowsHide: true,
@@ -68,7 +68,9 @@ export async function POST(req: Request) {
     if (!await authorize(req)) return NextResponse.json({ ok: false, error: "Geen toegang." }, { status: 403 });
     const body = await req.json().catch(() => ({}));
     const va = normalizeVa(body?.va);
-    const role = body?.role === "admin" ? "admin" : body?.role === "matchmaker" ? "matchmaker" : null;
+    const sourceOnly=body?.mode==="source-only";
+    if(body?.mode!==undefined&&!sourceOnly)return NextResponse.json({ok:false,error:"Ongeldige vernieuwingsmodus."},{status:400});
+    const role=sourceOnly?"nvb_control_source":body?.role==="admin"?"admin":body?.role==="matchmaker"?"matchmaker":null;
     if (!role) return NextResponse.json({ok:false,error:"Wachtrijrol admin of matchmaker ontbreekt."},{status:400});
     if (!va) return NextResponse.json({ ok: false, error: "Geldig VA-nummer ontbreekt." }, { status: 400 });
 
@@ -85,14 +87,14 @@ export async function POST(req: Request) {
       if (error && String(error.code || "") !== "23505") throw error;
       if (error) {
         const { data: existing, error: existingError } = await supabaseAdmin.from(QUEUE_TABLE)
-          .select("id,status").eq("va_nummer", va).in("status", ["pending", "processing"]).limit(1).maybeSingle();
+          .select("id,status").eq("va_nummer", va).eq("requested_role",role).in("status", ["pending", "processing"]).limit(1).maybeSingle();
         if (existingError) throw existingError;
         item = existing; alreadyQueued = true;
       } else item = inserted;
     }
 
     const pid = startWorker(req,role);
-    return NextResponse.json({ ok: true, queued: true, already_queued: alreadyQueued, va, queue_id: item?.id ?? null, refresh_worker_pid: pid }, { status: 202 });
+    return NextResponse.json({ ok: true, queued: true, mode: sourceOnly?"source-only":"legacy", already_queued: alreadyQueued, va, queue_id: item?.id ?? null, refresh_worker_pid: pid }, { status: 202 });
   } catch (e: any) {
     console.error("[fightpassport-refresh] fout", e);
     return NextResponse.json({ ok: false, error: e?.message || "FightPassport refresh kon niet worden gestart." }, { status: 500 });

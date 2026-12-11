@@ -9,8 +9,9 @@ const __dirname = path.dirname(__filename);
 
 const QUEUE_TABLE = "fightpassport_refresh_queue";
 const TOTAL_SCRIPT = path.join(__dirname, "scraper_fp_total.js");
-const QUEUE_ROLE = process.env.FP_REFRESH_QUEUE_ROLE === "admin" ? "admin" : "matchmaker";
-const QUEUE_ROLES = QUEUE_ROLE === "admin" ? ["admin", "superadmin"] : ["matchmaker"];
+const configuredQueue=process.env.FP_REFRESH_QUEUE_ROLE;
+const QUEUE_ROLE=configuredQueue==="nvb_control_source"||configuredQueue==="admin"?configuredQueue:"matchmaker";
+const QUEUE_ROLES=QUEUE_ROLE==="admin"?["admin","superadmin"]:[QUEUE_ROLE];
 const LOCK_FILE = path.join(__dirname, `.fp_refresh_queue_worker_${QUEUE_ROLE}.lock`);
 const IDLE_GRACE_MS = Math.max(
   1500,
@@ -291,7 +292,12 @@ async function processItem(item) {
       );
     }
 
-    // Expliciet alleen deze VA herbouwen: fightercontexten + eventuele bouts/matches.
+    if(QUEUE_ROLE==="nvb_control_source"){
+      await finishItem(item,"done",null,run.id);
+      return;
+    }
+
+    // Bestaande legacy callers behouden hun huidige verwerking tijdens de overgang.
     const terminator = await terminateVaNumbers({ vaNumbers: [item.va] });
 
     await finishItem(item, "done", null, run.id);
