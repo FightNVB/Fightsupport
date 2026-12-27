@@ -7,6 +7,7 @@ import supabase from "../utils/supabaseClient.js";
 import { readXlsxToRows } from "../utils/excelRowsExceljs.js";
 import { terminateSyncRun } from "../../Terminator/terminator.js";
 import { openFighterPageVerified } from "../utils/fightPassportFighterNavigation.js";
+import { readSportschoolTable, schoolSnapshot } from "./totalSportschoolRows.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1224,70 +1225,25 @@ async function readCurrentSportschool(page, va, signal = null) {
   const deadline = Date.now() + 8000;
   try {
   let state = { ok: false, reason: "nog geen geldige sportschoolrij" };
+  let partialRows = null, partialSignature = "", partialSince = 0;
   while (Date.now() < deadline) {
     throwIfAborted(signal, va);
     if (await isLoginPage(page)) throw new Error("LOGIN_PAGE");
-    state = await page.evaluate((requestedVa) => {
-      const clean = (value) => String(value ?? "")
-        .replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
-      // FightPassport gebruikt tr.flexlist_row met vijf td's. De naam staat
-      // in td[1], plaats in td[2], land in td[3], type in td[4].
-      // Niet op zichtbaarheid van de hele tabel filteren: het geopende
-      // dialoogvenster kan de tabel in een scrollcontainer tonen.
-      // Lees uitsluitend de SPORTSCHOLEN-tegel van deze VA of een
-      // zichtbaar dialoogvenster dat expliciet SPORTSCHOLEN heet.
-            const visible = el => {
-        if (!el) return false;
-        const rect = el.getBoundingClientRect();
-        const style = getComputedStyle(el);
-        return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
-      };
-      // SYS42 toont een eigen venster 'Sportscholen gekoppeld aan', niet altijd
-      // een HTML-dialog. Identificeer de tabel daarom aan de unieke kolomkoppen.
-      const tables = [...document.querySelectorAll("table")].filter(table => {
-        if (!visible(table)) return false;
-        const header = [...table.querySelectorAll("th, thead td, tr:first-child td")]
-          .map(cell => clean(cell.textContent).toLowerCase());
-        return header.some(h => h.includes("organisatie naam")) &&
-          header.some(h => h === "plaats") && header.some(h => h === "land");
-      });
-      const rows = [...new Set(tables.flatMap(table => {
-        // SYS42 kan de zichtbare gegevens in een flexlist buiten de
-        // header-table plaatsen. Neem daarom ook sibling-rijen mee,
-        // maar alleen binnen de direct bijbehorende grid-container.
-        const grid = table.closest(".flexlist, .flexlist_container, .grid, .ui-dialog-content") || table.parentElement;
-        return [...grid.querySelectorAll("tr.flexlist_row, tr")];
-      }))];
-      const candidates = [];
-      for (const row of rows) {
-        if (row.classList.contains("filler")) continue;
-        const cells = [...row.children].filter(cell => cell.tagName === "TD");
-        if (cells.length < 5) continue;
-        const sportschool = clean(cells[1]?.textContent);
-        const plaats = clean(cells[2]?.textContent);
-        const land = clean(cells[3]?.textContent);
-        if (!sportschool || !land || /^organisatie\s*naam$/i.test(sportschool) || /^land$/i.test(land) || /^plaats$/i.test(plaats)) continue;
-        const rect = row.getBoundingClientRect();
-        const style = getComputedStyle(row);
-        if (style.display === "none" || style.visibility === "hidden" ||
-            rect.width === 0 || rect.height === 0) continue;
-        candidates.push({
-          sportschool, plaats, land,
-          keurmerk_schild_gevonden: /(?:href|xlink:href)=["'][^"']*#img_132["']/i.test(String(row.innerHTML || ""))
-        });
-      }
-      return candidates.length
-        ? { ok: true, schools: candidates.map((school, index) => ({ ...school, is_huidig: index === candidates.length - 1 })) }
-        : {
-            ok: false,
-            reason: "geen zichtbare tr.flexlist_row met vijf td's",
-            rowsFound: rows.length,
-            sampleCellCounts: rows.slice(0, 3).map(row => row.querySelectorAll("td").length)
-          };
-    }, String(va)).catch(error => ({ ok: false, reason: String(error?.message || error) }));
-    if (state?.ok && Array.isArray(state.schools) && state.schools.length) return state.schools;
+    state = await page.evaluate(readSportschoolTable, String(va)).catch(error => ({ ok: false, reason: String(error?.message || error) }));
+    if (state?.ok && Array.isArray(state.schools) && state.schools.length) {
+      // A structurally valid row can have empty location cells in FightPassport.
+      // Give a progressively loading table a moment; never reject the identity for missing location data.
+      if (!schoolSnapshot(state.schools).incomplete) return state.schools;
+      const signature = JSON.stringify(state.schools);
+      if (signature !== partialSignature) {
+        partialRows = state.schools; partialSignature = signature; partialSince = Date.now();
+      } else if (Date.now() - partialSince >= 1200) return partialRows;
+    } else {
+      partialRows = null; partialSignature = ""; partialSince = 0;
+    }
     await sleep(350);
   }
+  if (partialRows) return partialRows;
   throw new Error(`SPORTSCHOLEN-tabel niet geldig geladen voor VA ${va}: ${state?.reason || "timeout"}; rows=${state?.rowsFound ?? "?"}; cells=${JSON.stringify(state?.sampleCellCounts ?? [])}`);
   } finally {
     // Ook bij een mislukte uitlezing de tegel sluiten voor de volgende stap.
@@ -1928,6 +1884,7 @@ async function saveFighter(all) {
   const effectiveStartverbod = actualSyncIsRecent
     ? existingStatus.heeft_startverbod_actuele_sync === true
     : totalStartverbod;
+  const schools = schoolSnapshot(all.gyms);
   const identity = d.identity || {};
   const identityVerified = String(identity.va || "") === String(all.va) && !!identity.achternaam;
   const payload = {
@@ -1954,7 +1911,7 @@ async function saveFighter(all) {
     berekende_klasse: classification.berekende_klasse,
     mma_level: classification.mma_level,
     primary_discipline: classification.primary_discipline,
-    raw_summary: all.summary, raw_details: { ...d, sportscholen_actueel: Array.isArray(all.gyms) ? all.gyms : [] },
+    raw_summary: all.summary, raw_details: { ...d, sportscholen_actueel: schools.verified, sportscholen_bron: schools.source, sportscholen_status: schools.incomplete ? "onvolledig" : "gelezen", sportscholen_melding: schools.message },
     last_seen_at: now, last_scraped_at: now, updated_at: now,
   };
   const { error } = await supabase.from("fightpassport_fighters").upsert(payload, { onConflict: "va_nummer" });
@@ -2168,6 +2125,9 @@ async function scrapeOne(page, va, openFreshPage, signal = null) {
     throw new Error(`SPORTSCHOLEN niet volledig gelezen voor VA ${va}: ${message}`);
   }
 
+  const schoolIssue = schoolSnapshot(gyms).message;
+  if (schoolIssue) console.log(`[fp-total] ⚠️ VA ${va} ${schoolIssue}; profiel wordt opgeslagen, geen onzekere sportschoolkoppeling.`);
+
   // Alles van deze VA zit nu in geheugen/downloadbestand. Sluit de URL/tab meteen;
   // database-opslag heeft de FightPassport-pagina niet meer nodig.
   await hardClosePage(currentPage).catch(() => {});
@@ -2211,6 +2171,7 @@ async function scrapeOne(page, va, openFreshPage, signal = null) {
     },
     resultsStatus,
     resultsError,
+    schoolIssue,
   };
 }
 
@@ -2876,7 +2837,7 @@ async function main() {
           gyms_count: res.counts?.gyms ?? 0,
           startbans_count: res.counts?.startbans ?? 0,
           licenses_count: res.counts?.licenses ?? 0,
-          finished_at: new Date().toISOString(), error_step: null, error_message: null,
+          finished_at: new Date().toISOString(), error_step: res.schoolIssue ? "schools_incomplete" : null, error_message: res.schoolIssue || null,
         });
 
         console.log(`[fp-total] ✅ ${label} VA ${va}: FULLFIGHTER=${res.exists ? "success" : "not_found"} | UITSLAGEN=${res.resultsStatus || "skipped"}${res.resultsError ? ` (${res.resultsError})` : ""}${res.licensed ? " | licentie" : ""}`);
